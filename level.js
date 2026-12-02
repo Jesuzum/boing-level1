@@ -1,6 +1,7 @@
 // =====================================================================
-//  LEVEL MAP  —  edit this file to change the level.
-//  Each character is one 32x32 tile. All rows must be the same length.
+//  LEVEL MAPS  —  edit these to change a level. Add a new entry to
+//  LEVELS at the bottom to add another level; nothing else needs to change.
+//  Each character is one 32x32 tile. All rows in a map must be the same length.
 //  The game reads this text; no code changes are needed.
 //
 //  LEGEND
@@ -11,15 +12,11 @@
 //   =  floating platform      *  star (optional, risky reward)
 //      (jump up through it)   ?  question block (hit from below)
 //   ^  spikes (hazard)        b  bat that flies left/right
-//                             v  bat that flies up/down
-//
-//  SECTIONS (from the paper prototype)
-//   cols   0-57   1. Inicio            — safe: learn to jump, nothing can hurt you
-//   cols  58-97   2. Desarrollo/Riesgo — pits appear; star = optional risk
-//   cols  98-149  3. Conclusión        — bats (twist) + final test to the flag
+//   !  bounce pad (launches   v  bat that flies up/down
+//      you much higher than a normal jump)
 // =====================================================================
 
-const LEVEL_MAP = `
+const LEVEL_MAP_1 = `
 ......................................................................................................................................................
 ......................................................................................................................................................
 ......................................................................................................................................................
@@ -38,10 +35,51 @@ const LEVEL_MAP = `
 ##########################################################...###....####...######.............###################...####...#########...###############
 `;
 
-// Section ranges (columns) and the sky colour of each one.
-// The sky changes colour as you move between sections.
-const SECTIONS = [
+// cols   0-57   1. Inicio            — safe: learn to jump, nothing can hurt you
+// cols  58-97   2. Desarrollo/Riesgo — pits appear; star = optional risk
+// cols  98-149  3. Conclusión        — bats (twist) + final test to the flag
+const SECTIONS_1 = [
   { name: 'Inicio',               from: 0,  to: 57,  sky: 0x8fd3ff, hills: 0x6fbf73 },
   { name: 'Desarrollo con Riesgo', from: 58, to: 97,  sky: 0xffc98a, hills: 0xd98c5f },
   { name: 'Conclusión',            from: 98, to: 149, sky: 0x3b4a86, hills: 0x2a3566 },
+];
+
+// ---------------------------------------------------------------------
+//  Level 2 — adds the bounce pad (new mechanic). Reintroduces the jump
+//  quickly, then forces the bounce pad on gaps too wide for a normal
+//  jump (> ~6.7 tiles), and ends with a combined final test.
+// ---------------------------------------------------------------------
+const LEVEL_MAP_2 = `
+......................................................................................................................................................
+......................................................................................................................................................
+......................................................................................................................................................
+......................................................................................................................................................
+......................................................................................................................................................
+......................................................................................................................................................
+......................................................................................................................................................
+....................o.o.o.............................................................................................................................
+................................................................................................................v.....................................
+........................................oo........................*......oo...................................B.......v...............................
+..............................B...............................................................................B.........................v.............
+...P......B.......!...........B......C.................X..b.......X.............v...!...........C.....b.......B...!..........^^^...............F......
+##########################################...##############################...#######........#############...######.......#############...############
+##########################################...##############################...#######........#############...######.......#############...############
+##########################################...##############################...#######........#############...######.......#############...############
+##########################################...##############################...#######........#############...######.......#############...############
+`;
+
+// cols   0-37    1. Reencuentro     — recap of the jump + the bounce pad, introduced safely
+// cols  38-99    2. Rebote y Riesgo — gaps wider than a normal jump force the bounce pad
+// cols 100-149   3. Vuelo Final     — everything combined, final test to the flag
+const SECTIONS_2 = [
+  { name: 'Reencuentro',     from: 0,   to: 37,  sky: 0xffd9a0, hills: 0xd9a066 },
+  { name: 'Rebote y Riesgo', from: 38,  to: 99,  sky: 0x6fc8ff, hills: 0x4a9b6e },
+  { name: 'Vuelo Final',     from: 100, to: 149, sky: 0x4a2f6e, hills: 0x2e1f4a },
+];
+
+// Every level the game offers, in order. Add another {map, sections, title}
+// entry here to add a third level — nothing in game.js needs to change.
+const LEVELS = [
+  { map: LEVEL_MAP_1, sections: SECTIONS_1, title: 'Level 1' },
+  { map: LEVEL_MAP_2, sections: SECTIONS_2, title: 'Level 2' },
 ];

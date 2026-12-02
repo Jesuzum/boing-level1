@@ -14,6 +14,7 @@ const GROUND_FRICTION = 2200;  // px/s²  — how fast you stop when no key is h
 const COYOTE_MS       = 100;   // ms you can still jump after walking off a ledge
 const JUMP_BUFFER_MS  = 120;   // ms a jump press is remembered before landing
 const STOMP_BOUNCE    = 480;   // px/s   — bounce after landing on a bat
+const BOUNCE_PAD_VELOCITY = 1000; // px/s — bounce pad launch speed (~10 tiles high, clears wide gaps)
 const BAT_SPEED       = 1.2;   // rad/s  — how fast bats move back and forth
 const BAT_RANGE       = 2;     // tiles  — how far bats fly from their start
 const CAMERA_LOOKAHEAD= 170;   // px     — camera shows this much more space ahead of you
@@ -22,32 +23,49 @@ const RESTART_DELAY_MS= 350;   // ms     — time from death to respawn (< 1 s)
 const VIEW_W = 960, VIEW_H = 512;
 
 // =====================================================================
-//  LEVEL PARSING
+//  LEVEL PARSING  —  LEVELS (from level.js) holds every level's map +
+//  sections. loadLevel(i) parses one into LVL; call it before using a
+//  level's data (Game.create() does this first thing).
 // =====================================================================
-const ROWS = LEVEL_MAP.trim().split('\n').map(r => r.trim());
-const MAP_W = ROWS[0].length, MAP_H = ROWS.length;
-ROWS.forEach((r, i) => { if (r.length !== MAP_W) console.warn(`level.js row ${i} has length ${r.length}, expected ${MAP_W}`); });
-const cell = (c, r) => (r >= 0 && r < MAP_H && c >= 0 && c < MAP_W) ? ROWS[r][c] : '.';
-const each = (ch, fn) => ROWS.forEach((row, r) => [...row].forEach((v, c) => { if (v === ch) fn(c, r); }));
-const center = (c, r) => ({ x: c * TILE + TILE / 2, y: r * TILE + TILE / 2 });
+let LVL = null;
+function loadLevel(index) {
+  const def = LEVELS[index];
+  const ROWS = def.map.trim().split('\n').map(r => r.trim());
+  const MAP_W = ROWS[0].length, MAP_H = ROWS.length;
+  ROWS.forEach((r, i) => { if (r.length !== MAP_W) console.warn(`level.js row ${i} has length ${r.length}, expected ${MAP_W}`); });
+  const cell = (c, r) => (r >= 0 && r < MAP_H && c >= 0 && c < MAP_W) ? ROWS[r][c] : '.';
+  const each = (ch, fn) => ROWS.forEach((row, r) => [...row].forEach((v, c) => { if (v === ch) fn(c, r); }));
+  const center = (c, r) => ({ x: c * TILE + TILE / 2, y: r * TILE + TILE / 2 });
 
-let TOTAL_COINS = 0; each('o', () => TOTAL_COINS++); each('?', () => TOTAL_COINS++);
-const START = (() => { let p = { c: 2, r: 11 }; each('P', (c, r) => p = { c, r }); return p; })();
-const CHECKPOINTS = []; each('C', (c, r) => CHECKPOINTS.push({ c, r })); CHECKPOINTS.sort((a, b) => a.c - b.c);
+  let TOTAL_COINS = 0; each('o', () => TOTAL_COINS++); each('?', () => TOTAL_COINS++);
+  const START = (() => { let p = { c: 2, r: 11 }; each('P', (c, r) => p = { c, r }); return p; })();
+  const CHECKPOINTS = []; each('C', (c, r) => CHECKPOINTS.push({ c, r })); CHECKPOINTS.sort((a, b) => a.c - b.c);
+
+  LVL = { ROWS, MAP_W, MAP_H, cell, each, center, TOTAL_COINS, START, CHECKPOINTS, SECTIONS: def.sections, title: def.title };
+  return LVL;
+}
 
 const PARAMS = new URLSearchParams(location.search);
 const VIEW = PARAMS.get('view');          // ?view=all | 1 | 2 | 3  -> static screenshots
 const START_AT = parseInt(PARAMS.get('start') || '1', 10); // ?start=2 -> begin at checkpoint 1
+const LEVEL_AT = Math.min(Math.max(parseInt(PARAMS.get('level') || '1', 10), 1), LEVELS.length); // ?level=2 -> jump straight to level 2
 
-// Run state that survives a respawn.
+// Run state that survives a respawn, and carries over between levels.
 const run = {
-  reset() {
-    const cp = START_AT > 1 ? CHECKPOINTS[START_AT - 2] : null;
-    this.spawn = cp ? { ...cp } : { ...START };
+  resetGame() {
+    this.levelIndex = LEVEL_AT - 1;
+    this.totalDeaths = 0; this.totalCoins = 0; this.totalStars = 0;
+    this.gameStartTime = performance.now();
+    this.resetLevel();
+  },
+  resetLevel() {
+    loadLevel(this.levelIndex); // always load fresh — resetLevel can run before Game.create() does
+    const cp = START_AT > 1 ? LVL.CHECKPOINTS[START_AT - 2] : null;
+    this.spawn = cp ? { ...cp } : { ...LVL.START };
     this.cpIndex = cp ? START_AT - 2 : -1;
     this.collected = new Set(); this.coins = 0; this.star = false;
     this.saved = { collected: new Set(), coins: 0, star: false };
-    this.deaths = 0; this.startTime = performance.now(); this.endTime = 0;
+    this.deaths = 0; this.levelStartTime = performance.now(); this.endTime = 0;
   },
   checkpoint(i, c, r) {
     if (i <= this.cpIndex) return false;
@@ -58,6 +76,11 @@ const run = {
   restore() {
     this.collected = new Set(this.saved.collected); this.coins = this.saved.coins; this.star = this.saved.star;
   },
+  // rolls this level's tally into the game total, then either moves on or finishes
+  bankLevel() {
+    this.totalDeaths += this.deaths; this.totalCoins += this.coins; if (this.star) this.totalStars++;
+  },
+  isLastLevel() { return this.levelIndex >= LEVELS.length - 1; },
 };
 
 // =====================================================================
@@ -84,6 +107,7 @@ const Sfx = {
   star()  { [784, 988, 1175, 1568].forEach((f, i) => this.tone(f, f, 0.12, 'triangle', 0.14, i * 0.07)); },
   bump()  { this.tone(180, 120, 0.08, 'square', 0.1); },
   stomp() { this.tone(500, 140, 0.14, 'square', 0.1); },
+  bounce() { this.tone(260, 920, 0.22, 'sine', 0.13); },
   hurt()  { this.tone(300, 60, 0.32, 'sawtooth', 0.12); },
   check() { this.tone(660, 660, 0.08, 'triangle', 0.12); this.tone(880, 880, 0.14, 'triangle', 0.12, 0.08); },
   win()   { [523, 659, 784, 1047, 784, 1047].forEach((f, i) => this.tone(f, f, 0.16, 'triangle', 0.14, i * 0.11)); },
@@ -181,6 +205,11 @@ class Boot extends Phaser.Scene {
       g.fillStyle(0xd9a066); g.fillRect(0, 0, T, 8); g.fillStyle(0xf2c28d); g.fillRect(0, 0, T, 2);
       g.fillStyle(0x5b3a1e); g.fillRect(T - 2, 0, 2, 12);
     });
+    tex('pad', T, 14, g => {
+      g.fillStyle(0xb8860b); g.fillRoundedRect(1, 6, T - 2, 8, 3);
+      g.fillStyle(0xffd23f); g.fillRoundedRect(1, 1, T - 2, 9, 4);
+      g.fillStyle(0xfff1a8); g.fillRoundedRect(4, 2, T - 8, 3, 2);
+    });
     for (const [key, col] of [['cpoff', 0x9aa3ad], ['cpon', 0x3ddc84]]) {
       tex(key, T, T * 2, g => {
         g.fillStyle(0x444455); g.fillRect(14, 4, 4, T * 2 - 4); g.fillRect(8, T * 2 - 4, 16, 4);
@@ -204,7 +233,8 @@ class Boot extends Phaser.Scene {
       g.fillStyle(0xffffff, 0.8);
       [[90, 60], [430, 40]].forEach(([cx, cy]) => { g.fillEllipse(cx, cy, 90, 34); g.fillEllipse(cx + 30, cy - 12, 60, 34); g.fillEllipse(cx - 28, cy + 2, 54, 26); });
     });
-    run.reset();
+    loadLevel(LEVEL_AT - 1);
+    run.resetGame();
     this.scene.start(VIEW ? 'Game' : 'Title');
   }
 }
@@ -216,17 +246,17 @@ const FONT = '"Trebuchet MS", "Arial Rounded MT Bold", sans-serif';
 class Title extends Phaser.Scene {
   constructor() { super('Title'); }
   create() {
-    this.cameras.main.setBackgroundColor(SECTIONS[0].sky);
-    this.add.tileSprite(0, VIEW_H - 220, VIEW_W, 220, 'hills').setOrigin(0).setTint(SECTIONS[0].hills);
+    this.cameras.main.setBackgroundColor(LVL.SECTIONS[0].sky);
+    this.add.tileSprite(0, VIEW_H - 220, VIEW_W, 220, 'hills').setOrigin(0).setTint(LVL.SECTIONS[0].hills);
     this.add.text(VIEW_W / 2, 120, 'BOING!', { fontFamily: FONT, fontSize: '96px', color: '#ff7a3d', stroke: '#222233', strokeThickness: 10 }).setOrigin(0.5);
-    this.add.text(VIEW_W / 2, 200, 'Level 1', { fontFamily: FONT, fontSize: '28px', color: '#222233' }).setOrigin(0.5);
+    this.add.text(VIEW_W / 2, 200, LVL.title, { fontFamily: FONT, fontSize: '28px', color: '#222233' }).setOrigin(0.5);
     const ball = this.add.image(VIEW_W / 2, 300, 'player').setScale(2);
     this.tweens.add({ targets: ball, y: 250, duration: 380, yoyo: true, repeat: -1, ease: 'Quad.easeOut' });
     this.add.text(VIEW_W / 2, 380, '←  →  move        SPACE  jump', { fontFamily: FONT, fontSize: '24px', color: '#222233' }).setOrigin(0.5);
     const go = this.add.text(VIEW_W / 2, 440, 'Press SPACE to start', { fontFamily: FONT, fontSize: '30px', color: '#ffffff', stroke: '#222233', strokeThickness: 6 }).setOrigin(0.5);
     this.tweens.add({ targets: go, alpha: 0.35, duration: 600, yoyo: true, repeat: -1 });
     let started = false;
-    const start = () => { if (started) return; started = true; Sfx.init(); Sfx.coin(); run.reset(); this.scene.start('Game'); };
+    const start = () => { if (started) return; started = true; Sfx.init(); Sfx.coin(); run.resetGame(); this.scene.start('Game'); };
     this.input.keyboard.once('keydown-SPACE', start);
     this.input.keyboard.once('keydown-ENTER', start);
     this.input.once('pointerdown', start);
@@ -240,6 +270,8 @@ class Game extends Phaser.Scene {
   constructor() { super('Game'); }
 
   create() {
+    const lvl = this.lvl = loadLevel(run.levelIndex);
+    const { ROWS, MAP_W, MAP_H, cell, each, center, CHECKPOINTS } = lvl;
     const T = TILE, W = MAP_W * T, H = MAP_H * T;
     this.dead = false; this.won = false;
     run.restore();
@@ -278,6 +310,14 @@ class Game extends Phaser.Scene {
         Object.assign(p.body.checkCollision, { down: false, left: false, right: false });
         this.platforms.add(p); c = e;
       }
+    });
+
+    // --- bounce pads (new in Level 2): launch far higher than a normal jump ---
+    this.pads = this.physics.add.staticGroup();
+    each('!', (c, r) => {
+      const { x, y } = center(c, r);
+      const pad = this.pads.create(x, y, 'pad');
+      pad.body.setSize(T - 6, 10).setOffset(3, T - 10);
     });
 
     // --- question blocks ---
@@ -361,6 +401,7 @@ class Game extends Phaser.Scene {
     this.physics.add.overlap(this.player, this.coins, (p, c) => this.getCoin(c));
     this.physics.add.overlap(this.player, this.stars, (p, s) => this.getStar(s));
     this.physics.add.overlap(this.player, this.spikes, () => this.die());
+    this.physics.add.overlap(this.player, this.pads, (p, pad) => this.hitPad(pad));
     this.physics.add.overlap(this.player, this.bats, (p, b) => this.touchBat(b));
     this.physics.add.overlap(this.player, this.cps, (p, s) => this.touchCp(s));
     this.physics.add.overlap(this.player, this.goal, () => this.win());
@@ -385,10 +426,11 @@ class Game extends Phaser.Scene {
     window.__scene = this;
   }
 
-  sectionAt(c) { return SECTIONS.find(s => c >= s.from && c <= s.to) || SECTIONS[SECTIONS.length - 1]; }
+  sectionAt(c) { const S = this.lvl.SECTIONS; return S.find(s => c >= s.from && c <= s.to) || S[S.length - 1]; }
 
   // ?view=all|1|2|3 : freeze and frame the whole level or one section (for screenshots)
   setupStaticView() {
+    const { MAP_W, MAP_H, SECTIONS } = this.lvl;
     this.physics.pause(); this.player.setVisible(VIEW === '1');
     const s = VIEW === 'all' ? { from: 0, to: MAP_W - 1 } : SECTIONS[parseInt(VIEW, 10) - 1];
     const cam = this.cameras.main; cam.stopFollow(); cam.setBounds(0, 0, MAP_W * TILE, MAP_H * TILE);
@@ -448,7 +490,7 @@ class Game extends Phaser.Scene {
     this.hills.tilePositionX = this.cameras.main.scrollX * 0.3;
     this.clouds.tilePositionX = this.cameras.main.scrollX * 0.12 + time * 0.01;
 
-    if (p.y > MAP_H * TILE + 40) this.die();
+    if (p.y > this.lvl.MAP_H * TILE + 40) this.die();
   }
 
   updateSky(x) {
@@ -458,7 +500,8 @@ class Game extends Phaser.Scene {
     this.skyCol = new Phaser.Display.Color(sc.r, sc.g, sc.b); this.hillCol = new Phaser.Display.Color(hc.r, hc.g, hc.b);
     this.cameras.main.setBackgroundColor(this.skyCol);
     this.hills.setTint(this.hillCol.color);
-    this.clouds.setAlpha(s === SECTIONS[2] ? 0.25 : 1);
+    const lvlSections = this.lvl.SECTIONS;
+    this.clouds.setAlpha(s === lvlSections[lvlSections.length - 1] ? 0.25 : 1);
   }
 
   updateBats(time) {
@@ -519,6 +562,14 @@ class Game extends Phaser.Scene {
     } else this.die();
   }
 
+  hitPad(pad) {
+    if (this.dead || this.won) return;
+    const p = this.player.body;
+    if (p.velocity.y < 50) return; // only on the way down, not while already launching
+    Sfx.bounce(); this.burst(pad.x, pad.y - 6, 0xffd23f, 12); this.squash(1.4, 0.6);
+    p.setVelocityY(-BOUNCE_PAD_VELOCITY); this.bouncing = true;
+  }
+
   touchCp(s) {
     if (run.checkpoint(s.index, s.cp.c, s.cp.r)) {
       s.setTexture('cpon'); Sfx.check(); this.burst(s.x, s.y - 10, 0x3ddc84, 10);
@@ -553,21 +604,45 @@ class Game extends Phaser.Scene {
 class End extends Phaser.Scene {
   constructor() { super('End'); }
   create() {
-    this.cameras.main.setBackgroundColor(0x2a3566);
-    const secs = (run.endTime - run.startTime) / 1000;
-    const t = `${Math.floor(secs / 60)}:${(secs % 60).toFixed(1).padStart(4, '0')}`;
+    const lastLevel = run.isLastLevel();
     const txt = (y, s, size, color = '#ffffff') => this.add.text(VIEW_W / 2, y, s, { fontFamily: FONT, fontSize: size, color, stroke: '#111122', strokeThickness: 6 }).setOrigin(0.5);
-    txt(110, 'LEVEL COMPLETE!', '64px', '#3ddc84');
-    txt(200, `Time   ${t}`, '32px');
-    txt(250, `Coins   ${run.coins} / ${TOTAL_COINS}`, '32px', '#ffd23f');
-    txt(300, `Falls   ${run.deaths}`, '32px', '#ff8a8a');
-    this.add.image(VIEW_W / 2, 360, run.star ? 'star' : 'starslot').setScale(1.6);
-    if (!run.star) txt(400, 'A star is hidden somewhere…', '22px', '#c9d3ff');
-    const again = txt(460, 'Press SPACE to play again', '28px');
+
+    if (!lastLevel) {
+      // --- per-level recap, then straight into the next level ---
+      this.cameras.main.setBackgroundColor(0x2a3566);
+      const secs = (run.endTime - run.levelStartTime) / 1000;
+      const t = `${Math.floor(secs / 60)}:${(secs % 60).toFixed(1).padStart(4, '0')}`;
+      txt(100, `${LVL.title.toUpperCase()} COMPLETE!`, '56px', '#3ddc84');
+      txt(190, `Time   ${t}`, '30px');
+      txt(235, `Coins   ${run.coins} / ${LVL.TOTAL_COINS}`, '30px', '#ffd23f');
+      txt(280, `Falls   ${run.deaths}`, '30px', '#ff8a8a');
+      this.add.image(VIEW_W / 2, 335, run.star ? 'star' : 'starslot').setScale(1.4);
+      const again = txt(430, 'Press SPACE for the next level', '26px');
+      this.tweens.add({ targets: again, alpha: 0.35, duration: 600, yoyo: true, repeat: -1 });
+      this.time.delayedCall(400, () => {
+        let went = false;
+        const go = () => { if (went) return; went = true; run.bankLevel(); run.levelIndex++; run.resetLevel(); this.scene.start('Game'); };
+        this.input.keyboard.once('keydown-SPACE', go); this.input.keyboard.once('keydown-ENTER', go); this.input.once('pointerdown', go);
+      });
+      return;
+    }
+
+    // --- whole game finished: grand totals across every level ---
+    run.bankLevel(); run.gameEndTime = performance.now();
+    this.cameras.main.setBackgroundColor(0x1a1030);
+    const secs = (run.gameEndTime - run.gameStartTime) / 1000;
+    const t = `${Math.floor(secs / 60)}:${(secs % 60).toFixed(1).padStart(4, '0')}`;
+    const grandCoins = LEVELS.reduce((n, def) => { const rows = def.map.trim().split('\n'); return n + [...rows.join('')].filter(ch => ch === 'o' || ch === '?').length; }, 0);
+    txt(90, 'YOU WIN THE GAME!', '58px', '#ffd23f');
+    txt(175, `Total time   ${t}`, '28px');
+    txt(215, `Coins   ${run.totalCoins} / ${grandCoins}`, '28px', '#ffd23f');
+    txt(255, `Falls   ${run.totalDeaths}`, '28px', '#ff8a8a');
+    txt(295, `Stars   ${run.totalStars} / ${LEVELS.length}`, '28px', '#c9d3ff');
+    const again = txt(380, 'Press SPACE to play again', '26px');
     this.tweens.add({ targets: again, alpha: 0.35, duration: 600, yoyo: true, repeat: -1 });
     this.time.delayedCall(400, () => {
       let went = false;
-      const go = () => { if (went) return; went = true; run.reset(); this.scene.start('Game'); };
+      const go = () => { if (went) return; went = true; loadLevel(0); run.resetGame(); this.scene.start('Game'); };
       this.input.keyboard.once('keydown-SPACE', go); this.input.keyboard.once('keydown-ENTER', go); this.input.once('pointerdown', go);
     });
   }
@@ -576,12 +651,13 @@ class End extends Phaser.Scene {
 // =====================================================================
 //  START
 // =====================================================================
-const viewSec = VIEW && VIEW !== 'all' ? SECTIONS[parseInt(VIEW, 10) - 1] : null;
+loadLevel(LEVEL_AT - 1); // Boot re-loads this; done here too so ?view= sizing below can use it
+const viewSec = VIEW && VIEW !== 'all' ? LVL.SECTIONS[parseInt(VIEW, 10) - 1] : null;
 new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'game',
   backgroundColor: '#8fd3ff',
-  width: VIEW === 'all' ? MAP_W * TILE : viewSec ? (viewSec.to - viewSec.from + 1) * TILE : VIEW_W,
+  width: VIEW === 'all' ? LVL.MAP_W * TILE : viewSec ? (viewSec.to - viewSec.from + 1) * TILE : VIEW_W,
   height: VIEW_H,
   scale: VIEW ? { mode: Phaser.Scale.NONE } : { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   physics: { default: 'arcade', arcade: { gravity: { y: GRAVITY }, debug: PARAMS.has('debug') } },
