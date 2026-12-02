@@ -661,7 +661,7 @@ new Phaser.Game({
   height: VIEW_H,
   scale: VIEW ? { mode: Phaser.Scale.NONE } : { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   physics: { default: 'arcade', arcade: { gravity: { y: GRAVITY }, debug: PARAMS.has('debug') } },
-  render: { antialias: true, roundPixels: true },
+  render: { antialias: true, roundPixels: true, preserveDrawingBuffer: true }, // lets canvas.toDataURL() capture a frame (screenshots)
   audio: { noAudio: true }, // sounds come from the small synth above
   scene: [Boot, Title, Game, End],
 });
